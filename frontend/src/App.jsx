@@ -1,4 +1,3 @@
-
 import { useEffect, useRef, useState } from 'react';
 import { supabase } from './config/supabase';
 import './App.css';
@@ -593,6 +592,39 @@ function App() {
     let databaseFileCreated = false;
 
     try {
+      // Check workspace storage quota before uploading
+      const { data: workspace, error: workspaceError } = await supabase
+        .from('tenants')
+        .select('storage_quota_bytes')
+        .eq('id', workspaceId)
+        .single();
+
+      if (workspaceError) throw workspaceError;
+
+      const { data: existingFiles, error: filesError } = await supabase
+        .from('files')
+        .select('size_bytes')
+        .eq('tenant_id', workspaceId)
+        .is('deleted_at', null);
+
+      if (filesError) throw filesError;
+
+      const usedBytes = (existingFiles || []).reduce(
+        (total, file) => total + Number(file.size_bytes || 0),
+        0
+      );
+
+      const quotaBytes = Number(workspace.storage_quota_bytes);
+
+      if (usedBytes + selectedFile.size > quotaBytes) {
+        throw new Error(
+          `Storage quota exceeded! You have ${formatBytes(
+            Math.max(0, quotaBytes - usedBytes)
+          )} remaining.`
+        );
+      }
+
+      // Upload file to Supabase Storage
       const { error: uploadError } = await supabase.storage
         .from(BUCKET)
         .upload(storagePath, selectedFile, {
@@ -605,6 +637,7 @@ function App() {
 
       storageUploaded = true;
 
+      // Create file database record
       const { error: fileError } = await supabase
         .from('files')
         .insert({
@@ -622,6 +655,7 @@ function App() {
 
       databaseFileCreated = true;
 
+      // Save version history
       const { error: versionError } = await supabase
         .from('file_versions')
         .insert({
