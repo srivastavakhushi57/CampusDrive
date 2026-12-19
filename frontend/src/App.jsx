@@ -743,6 +743,8 @@ function App() {
   };
 
   // Upload a newer version of an existing file
+  
+  // Upload a newer version of an existing file
   const handleUploadNewVersion = async (file, selectedFile, inputElement) => {
     if (!selectedFile || !session) return;
 
@@ -755,8 +757,10 @@ function App() {
 
     let storageUploaded = false;
     let versionRecordCreated = false;
+    let versionCommitted = false;
 
     try {
+      // Upload the new version to storage
       const { error: uploadError } = await supabase.storage
         .from(BUCKET)
         .upload(storagePath, selectedFile, {
@@ -768,6 +772,7 @@ function App() {
       if (uploadError) throw uploadError;
       storageUploaded = true;
 
+      // Create the version history record
       const { error: versionError } = await supabase
         .from('file_versions')
         .insert({
@@ -781,6 +786,7 @@ function App() {
       if (versionError) throw versionError;
       versionRecordCreated = true;
 
+      // Update the main file record
       const { error: updateError } = await supabase
         .from('files')
         .update({
@@ -794,45 +800,98 @@ function App() {
 
       if (updateError) throw updateError;
 
+      versionCommitted = true;
+
       await logActivity(file.tenant_id, 'new_version', file.id, {
         file_name: file.name,
         version: nextVersion,
         size_bytes: selectedFile.size
       });
 
+      // Keep only the latest 3 versions
+      const { data: versions, error: versionsError } = await supabase
+        .from('file_versions')
+        .select('version_number, storage_path')
+        .eq('file_id', file.id)
+        .order('version_number', { ascending: false });
+
+      if (versionsError) throw versionsError;
+
+      const oldVersions = (versions || []).slice(3);
+
+      if (oldVersions.length > 0) {
+        const oldPaths = oldVersions.map((version) => version.storage_path);
+
+        // Delete old files from Supabase Storage first
+        const { error: removeError } = await supabase.storage
+          .from(BUCKET)
+          .remove(oldPaths);
+
+        if (removeError) {
+          throw removeError;
+        }
+
+        // Delete old version history records
+        const oldVersionNumbers = oldVersions.map(
+          (version) => version.version_number
+        );
+
+        const { error: deleteError } = await supabase
+          .from('file_versions')
+          .delete()
+          .eq('file_id', file.id)
+          .in('version_number', oldVersionNumbers);
+
+        if (deleteError) throw deleteError;
+      }
+
       setVersionMessages((prev) => ({
         ...prev,
-        [file.id]: `Version ${nextVersion} uploaded successfully!`
+        [file.id]: `Version ${nextVersion} uploaded successfully! Only the latest 3 versions are retained.`
       }));
+
+    } catch (error) {
+      // Roll back only if the new version was not committed
+      if (!versionCommitted) {
+        if (versionRecordCreated) {
+          await supabase
+            .from('file_versions')
+            .delete()
+            .eq('file_id', file.id)
+            .eq('version_number', nextVersion);
+        }
+
+        if (storageUploaded) {
+          await supabase.storage
+            .from(BUCKET)
+            .remove([storagePath]);
+        }
+
+        setVersionMessages((prev) => ({
+          ...prev,
+          [file.id]: `New version upload failed: ${error.message}`
+        }));
+      } else {
+        // The new version is saved; report any cleanup problem
+        setVersionMessages((prev) => ({
+          ...prev,
+          [file.id]: `Version ${nextVersion} uploaded, but old-version cleanup needs attention: ${error.message}`
+        }));
+      }
+
+    } finally {
+      setFileActionLoading((prev) => ({ ...prev, [file.id]: '' }));
+
+      if (inputElement) inputElement.value = '';
 
       await loadWorkspaceFiles(file.tenant_id);
 
       if (showVersions[file.id]) {
         await loadFileVersions(file.id);
       }
-    } catch (error) {
-      // Remove incomplete version data if any step failed.
-      if (versionRecordCreated) {
-        await supabase
-          .from('file_versions')
-          .delete()
-          .eq('file_id', file.id)
-          .eq('version_number', nextVersion);
-      }
-
-      if (storageUploaded) {
-        await supabase.storage.from(BUCKET).remove([storagePath]);
-      }
-
-      setVersionMessages((prev) => ({
-        ...prev,
-        [file.id]: `New version upload failed: ${error.message}`
-      }));
-    } finally {
-      setFileActionLoading((prev) => ({ ...prev, [file.id]: '' }));
-      if (inputElement) inputElement.value = '';
     }
   };
+
 
   // Download a specific older or current version
   const handleDownloadVersion = async (version) => {
