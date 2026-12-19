@@ -749,9 +749,8 @@ function App() {
   const handleUploadNewVersion = async (file, selectedFile, inputElement) => {
     if (!selectedFile || !session) return;
 
-    const nextVersion = Number(file.current_version || 1) + 1;
-    const storagePath =
-      `${file.tenant_id}/${file.id}/v${nextVersion}_${safeFilename(selectedFile.name)}`;
+    let nextVersion = Number(file.current_version || 1) + 1;
+    let storagePath = '';
 
     setFileActionLoading((prev) => ({ ...prev, [file.id]: 'version' }));
     setVersionMessages((prev) => ({ ...prev, [file.id]: '' }));
@@ -761,6 +760,24 @@ function App() {
     let versionCommitted = false;
 
     try {
+      // Always use a number higher than every retained version.
+      // This also works after restoring an older version.
+      const { data: latestVersionRows, error: latestVersionError } = await supabase
+        .from('file_versions')
+        .select('version_number')
+        .eq('file_id', file.id)
+        .order('version_number', { ascending: false })
+        .limit(1);
+
+      if (latestVersionError) throw latestVersionError;
+
+      nextVersion = Math.max(
+        Number(file.current_version || 0),
+        Number(latestVersionRows?.[0]?.version_number || 0)
+      ) + 1;
+      storagePath =
+        `${file.tenant_id}/${file.id}/v${nextVersion}_${safeFilename(selectedFile.name)}`;
+
       // 1. Get workspace quota
       const { data: workspace, error: workspaceError } = await supabase
         .from('tenants')
@@ -961,6 +978,62 @@ function App() {
       alert(`Version download failed: ${error.message}`);
     } finally {
       setFileActionLoading((prev) => ({ ...prev, [loadingKey]: '' }));
+    }
+  };
+
+  // Restore a retained version by pointing the file record to its stored object.
+  // No duplicate storage object is created, so restoring does not consume extra quota.
+  const handleRestoreVersion = async (file, version) => {
+    if (!session || !version) return;
+
+    if (Number(version.version_number) === Number(file.current_version)) {
+      setVersionMessages((prev) => ({
+        ...prev,
+        [file.id]: 'This version is already the current version.'
+      }));
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `Restore version ${version.version_number} of "${file.name}"?`
+    );
+    if (!confirmed) return;
+
+    setFileActionLoading((prev) => ({ ...prev, [file.id]: 'restore' }));
+    setVersionMessages((prev) => ({ ...prev, [file.id]: '' }));
+
+    try {
+      const { error } = await supabase
+        .from('files')
+        .update({
+          storage_path: version.storage_path,
+          size_bytes: version.size_bytes,
+          current_version: version.version_number,
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', file.id)
+        .eq('tenant_id', file.tenant_id);
+
+      if (error) throw error;
+
+      await logActivity(file.tenant_id, 'restore_version', file.id, {
+        file_name: file.name,
+        restored_version: version.version_number
+      });
+
+      setVersionMessages((prev) => ({
+        ...prev,
+        [file.id]: `Version ${version.version_number} restored successfully!`
+      }));
+    } catch (error) {
+      setVersionMessages((prev) => ({
+        ...prev,
+        [file.id]: `Restore failed: ${error.message}`
+      }));
+    } finally {
+      setFileActionLoading((prev) => ({ ...prev, [file.id]: '' }));
+      await loadWorkspaceFiles(file.tenant_id);
+      await loadFileVersions(file.id);
     }
   };
 
@@ -1713,17 +1786,33 @@ function App() {
                                   </p>
                                 </div>
 
-                                <button
-                                  type="button"
-                                  onClick={() => handleDownloadVersion(version)}
-                                  disabled={
-                                    !!fileActionLoading[`version-${version.id}`]
-                                  }
-                                >
-                                  {fileActionLoading[`version-${version.id}`]
-                                    ? 'Preparing...'
-                                    : 'Download'}
-                                </button>
+                                <div className="version-actions">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDownloadVersion(version)}
+                                    disabled={
+                                      !!fileActionLoading[`version-${version.id}`] ||
+                                      !!fileActionLoading[file.id]
+                                    }
+                                  >
+                                    {fileActionLoading[`version-${version.id}`]
+                                      ? 'Preparing...'
+                                      : 'Download'}
+                                  </button>
+
+                                  {file.uploaded_by === session.user.id &&
+                                    Number(version.version_number) !== Number(file.current_version) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRestoreVersion(file, version)}
+                                        disabled={!!fileActionLoading[file.id]}
+                                      >
+                                        {fileActionLoading[file.id] === 'restore'
+                                          ? 'Restoring...'
+                                          : 'Restore'}
+                                      </button>
+                                    )}
+                                </div>
                               </div>
                             ))}
                           </div>

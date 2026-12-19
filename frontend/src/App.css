@@ -193,3 +193,38 @@ input::placeholder { color: #a0aabc; }
   font-weight: 800;
   display: inline-block;
 }
+
+/* Align version history buttons */
+.version-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.version-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.version-actions button {
+  margin: 0;
+  min-width: 95px;
+  white-space: nowrap;
+}
+
+/* Mobile alignment */
+@media (max-width: 600px) {
+  .version-item {
+    align-items: flex-start;
+  }
+
+  .version-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}
