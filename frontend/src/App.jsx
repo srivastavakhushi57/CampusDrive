@@ -742,7 +742,8 @@ function App() {
     }
   };
 
-  // Upload a newer version of an existing file
+  
+  
   
   // Upload a newer version of an existing file
   const handleUploadNewVersion = async (file, selectedFile, inputElement) => {
@@ -760,7 +761,53 @@ function App() {
     let versionCommitted = false;
 
     try {
-      // Upload the new version to storage
+      // 1. Get workspace quota
+      const { data: workspace, error: workspaceError } = await supabase
+        .from('tenants')
+        .select('storage_quota_bytes')
+        .eq('id', file.tenant_id)
+        .single();
+
+      if (workspaceError) throw workspaceError;
+
+      // 2. Get active files in this workspace
+      const { data: activeFiles, error: filesError } = await supabase
+        .from('files')
+        .select('id')
+        .eq('tenant_id', file.tenant_id)
+        .is('deleted_at', null);
+
+      if (filesError) throw filesError;
+
+      // 3. Count all retained versions, including older versions
+      const activeFileIds = (activeFiles || []).map((item) => item.id);
+      let usedBytes = 0;
+
+      if (activeFileIds.length > 0) {
+        const { data: versions, error: versionsError } = await supabase
+          .from('file_versions')
+          .select('size_bytes')
+          .in('file_id', activeFileIds);
+
+        if (versionsError) throw versionsError;
+
+        usedBytes = (versions || []).reduce(
+          (total, version) => total + Number(version.size_bytes || 0),
+          0
+        );
+      }
+
+      const quotaBytes = Number(workspace.storage_quota_bytes || 0);
+
+      if (usedBytes + selectedFile.size > quotaBytes) {
+        throw new Error(
+          `Storage quota exceeded! You have ${formatBytes(
+            Math.max(0, quotaBytes - usedBytes)
+          )} remaining.`
+        );
+      }
+
+      // 4. Upload new version to storage
       const { error: uploadError } = await supabase.storage
         .from(BUCKET)
         .upload(storagePath, selectedFile, {
@@ -772,7 +819,7 @@ function App() {
       if (uploadError) throw uploadError;
       storageUploaded = true;
 
-      // Create the version history record
+      // 5. Save version history
       const { error: versionError } = await supabase
         .from('file_versions')
         .insert({
@@ -786,7 +833,7 @@ function App() {
       if (versionError) throw versionError;
       versionRecordCreated = true;
 
-      // Update the main file record
+      // 6. Update current file information
       const { error: updateError } = await supabase
         .from('files')
         .update({
@@ -808,31 +855,29 @@ function App() {
         size_bytes: selectedFile.size
       });
 
-      // Keep only the latest 3 versions
-      const { data: versions, error: versionsError } = await supabase
+      // 7. Keep only the latest 3 versions
+      const { data: allVersions, error: historyError } = await supabase
         .from('file_versions')
         .select('version_number, storage_path')
         .eq('file_id', file.id)
         .order('version_number', { ascending: false });
 
-      if (versionsError) throw versionsError;
+      if (historyError) throw historyError;
 
-      const oldVersions = (versions || []).slice(3);
+      const oldVersions = (allVersions || []).slice(3);
 
       if (oldVersions.length > 0) {
         const oldPaths = oldVersions.map((version) => version.storage_path);
 
-        // Delete old files from Supabase Storage first
+        // Delete old storage files
         const { error: removeError } = await supabase.storage
           .from(BUCKET)
           .remove(oldPaths);
 
-        if (removeError) {
-          throw removeError;
-        }
+        if (removeError) throw removeError;
 
-        // Delete old version history records
-        const oldVersionNumbers = oldVersions.map(
+        // Delete old history records
+        const oldNumbers = oldVersions.map(
           (version) => version.version_number
         );
 
@@ -840,18 +885,17 @@ function App() {
           .from('file_versions')
           .delete()
           .eq('file_id', file.id)
-          .in('version_number', oldVersionNumbers);
+          .in('version_number', oldNumbers);
 
         if (deleteError) throw deleteError;
       }
 
       setVersionMessages((prev) => ({
         ...prev,
-        [file.id]: `Version ${nextVersion} uploaded successfully! Only the latest 3 versions are retained.`
+        [file.id]: `Version ${nextVersion} uploaded successfully!`
       }));
 
     } catch (error) {
-      // Roll back only if the new version was not committed
       if (!versionCommitted) {
         if (versionRecordCreated) {
           await supabase
@@ -872,10 +916,9 @@ function App() {
           [file.id]: `New version upload failed: ${error.message}`
         }));
       } else {
-        // The new version is saved; report any cleanup problem
         setVersionMessages((prev) => ({
           ...prev,
-          [file.id]: `Version ${nextVersion} uploaded, but old-version cleanup needs attention: ${error.message}`
+          [file.id]: `Version ${nextVersion} uploaded, but cleanup needs attention: ${error.message}`
         }));
       }
 
@@ -891,6 +934,7 @@ function App() {
       }
     }
   };
+
 
 
   // Download a specific older or current version
