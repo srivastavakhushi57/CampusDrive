@@ -4,12 +4,16 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const supabase = require('./config/supabase');
+const filesRouter = require('./routes/files');
 
 const app = express();
 
 // Middleware
 app.use(cors());
 app.use(express.json());
+app.use('/api/files', filesRouter);
+app.use('/api', filesRouter);
+app.use('/', filesRouter);
 
 // Home route
 app.get('/', (req, res) => {
