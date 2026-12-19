@@ -337,7 +337,7 @@ router.post('/:id/share', authenticateUser, async (req, res) => {
             });
 
         const shareUrl =
-            `${req.protocol}://${req.get('host')}/s/${token}`;
+    `https://${req.get('host')}/s/${token}`;
 
         return res.status(201).json({
             success: true,
